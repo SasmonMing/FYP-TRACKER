@@ -152,11 +152,12 @@
   th,td { text-align:left; padding:9px 8px; border-bottom:1px solid var(--border); }
   th { color:var(--text2); font-weight:600; font-size:13px; }
   td:first-child { font-weight:600; }
-  input[type=text],input[type=number],textarea,select {
+  input[type=text],input[type=number],label input[type=date],label input[type=time],textarea,select {
     width:100%; padding:9px 12px; border-radius:9px; border:1px solid var(--border);
     background:var(--bg2); color:var(--text); font-size:14.5px; font-family:inherit;
   }
   textarea { min-height:70px; resize:vertical; }
+  :root[data-theme="dark"] label input { color-scheme:dark; }
   .row { display:flex; gap:8px; margin-bottom:8px; }
   .row > * { flex:1; }
   button {
@@ -298,6 +299,8 @@
 
 <script>
 const TAB_COLORS = {
+  "Assignments": "#db2777",
+  "Exams": "#b45309",
   "Overview": "#0a0a0a",
   "Phase 1": "#2563eb",
   "Phase 2": "#dc2626",
@@ -336,6 +339,36 @@ const LIT_CAT_COLORS = {
   [LIT_CATEGORIES[4]]: "#7c3aed",
 };
 let litFilter = 'All';
+
+const ASSIGN_STATUS = { "Not started": "#6b6b6b", "In progress": "#2563eb", "Submitted": "#16a34a" };
+
+// Starting content for the Assignments tab. Only used once, when the saved data has no assignments yet.
+const DEFAULT_ASSIGNMENTS = [
+  { id: 1, name: "PCT Drawing Assignment", status: "In progress", due: "2027-01-18", present: "2027-01-18", notes: "" },
+  { id: 2, name: "E-Portfolio Website", status: "In progress", due: "2027-01-04", present: "", notes: "" },
+  { id: 3, name: "Industrial Visit Report (EIS)", status: "Not started", due: "2027-01-04", present: "", notes: "" },
+  { id: 4, name: "Thermo Lab Report + Individual Assignment Report", status: "In progress", due: "2027-01-25", present: "2027-02-11", notes: "Presentation date is approximate: about a week after the last exam." },
+  { id: 5, name: "FYP Report", status: "In progress", due: "2027-01-04", present: "", notes: "Key Dates: hand in Wk 12, poster presentation Wk 13, final VIVA Wk 14." },
+];
+// Starting content for the Exams tab, used once in the same way.
+const DEFAULT_EXAMS = [
+  { id: 1, name: "Product Creation Technology", date: "2027-01-27" },
+  { id: 2, name: "Thermodynamics and Heat Transfer", date: "2027-02-02" },
+  { id: 3, name: "Engineer in Society", date: "2027-02-04" },
+].map(x => ({ ...x, time: "10:00", end: "13:30", venue: "Exam Hall @ APU, Spine L5", guidelines: "" }));
+// One flat list; "cat" is the id of the assignment (or exam) the step belongs to.
+const DEFAULT_ASSIGNMENT_TASKS = [
+  ...[
+    "Choose the product", "Say what's wrong with it", "Find stools on sale to compare", "Measure the stool you have",
+    "Set 3 to 5 aims with numbers", "Get lots of ideas out", "Draw sheet 1: old stool to new ideas",
+    "Draw sheet 2: three concepts", "Decide what matters most", "Score your concepts", "Draw sheet 3: the final stool",
+    "Show why yours is better", "Deal with the safety risks", "Compare the whole-life cost", "Work out the carbon",
+    "Show who it works for", "Write the conclusion", "Write the introduction", "Check the whole report",
+    "Plan the presentation", "Practise out loud", "Hand in and present",
+  ].map((t, i) => ({ t, done: i < 3, cat: "1" })),
+  { t: "Lab report", done: false, cat: "4" },
+  { t: "Individual assignment report", done: false, cat: "4" },
+];
 
 let state = null;
 let activeTab = "Overview";
@@ -450,6 +483,10 @@ Propulsion safety factor: <b>SF<sub>p</sub> = 1.5</b></p>
     { id: 5, label: "Drive Roller Normal Force", value: "203.2 N" },
   ],
   ganttStart: null,
+  assignments: clone(DEFAULT_ASSIGNMENTS),
+  assignmentTasks: clone(DEFAULT_ASSIGNMENT_TASKS),
+  exams: clone(DEFAULT_EXAMS),
+  examTasks: [],
 });
 
 const GANTT_TASKS = [
@@ -891,6 +928,13 @@ function migrateState() {
     status: item.status || 'Open'
   });
   if (!Array.isArray(state.issueLog)) { state.issueLog = []; }
+  if (!Array.isArray(state.assignments)) {
+    state.assignments = clone(DEFAULT_ASSIGNMENTS);
+    state.assignmentTasks = clone(DEFAULT_ASSIGNMENT_TASKS);
+  }
+  if (!Array.isArray(state.assignmentTasks)) { state.assignmentTasks = []; }
+  if (!Array.isArray(state.exams)) { state.exams = clone(DEFAULT_EXAMS); }
+  if (!Array.isArray(state.examTasks)) { state.examTasks = []; }
   delete state._rev;
 }
 
@@ -964,6 +1008,8 @@ function pctCategory(cat) {
 function getTabOrder() {
   if (!Array.isArray(state.tabOrder)) state.tabOrder = TABS.slice();
   const valid = state.tabOrder.filter(t => TABS.includes(t));
+  // tab orders saved before these two tabs existed: put them at the front
+  valid.unshift(...["Assignments", "Exams"].filter(t => !valid.includes(t)));
   TABS.forEach(t => { if (!valid.includes(t)) valid.push(t); });
   state.tabOrder = valid;
   return valid;
@@ -1467,6 +1513,241 @@ function literatureView() {
   `;
 }
 
+/* ---------- assignments and exams ---------- */
+let editingAssignId = null, editingExamId = null;
+const openSteps = new Set();   // which cards have their checklist open, e.g. "assignmentTasks:1"
+
+function escapeAttr(s) { return escapeHtml(s).replace(/"/g, '&quot;'); }
+function daysUntil(dateStr) {
+  const today = new Date(); today.setHours(0,0,0,0);
+  return Math.round((new Date(dateStr + 'T00:00:00') - today) / 86400000);
+}
+function longDate(dateStr) {
+  return new Date(dateStr + 'T00:00:00').toLocaleDateString('en-GB', { weekday:'short', day:'numeric', month:'short', year:'numeric' });
+}
+function clockTime(t) {   // "13:30" -> "1:30 PM"
+  const [h, m] = t.split(':');
+  return (h % 12 || 12) + ':' + m + (h < 12 ? ' AM' : ' PM');
+}
+function daysLabel(n) {
+  if (n === 0) return 'today';
+  if (n === 1) return 'tomorrow';
+  if (n < 0) return -n + (n === -1 ? ' day ago' : ' days ago');
+  return n + ' days left';
+}
+function dateLine(label, dateStr, finished) {
+  if (!dateStr) return `<div><b>${label}:</b> Not set</div>`;
+  const n = daysUntil(dateStr);
+  const urgent = !finished && n <= 7;
+  return `<div><b>${label}:</b> ${longDate(dateStr)}${finished ? '' : ` &middot; <span style="${urgent ? 'color:var(--danger);font-weight:700;' : ''}">${daysLabel(n)}</span>`}</div>`;
+}
+function byDate(key) {   // soonest first, undated at the end
+  return (a, b) => (a[key] || '9999').localeCompare(b[key] || '9999');
+}
+function stepsFor(listKey, id) { return state[listKey].filter(x => x.cat === String(id)); }
+function assignPct(a) { return a.status === 'Submitted' ? 100 : pct(stepsFor('assignmentTasks', a.id)); }
+
+function stepsSection(listKey, id, noun) {
+  const steps = stepsFor(listKey, id), ref = listKey + ':' + id, open = openSteps.has(ref);
+  return `
+    <button type="button" class="note-edit-btn" data-steptoggle="${ref}" aria-expanded="${open}">${open ? 'Hide' : 'Show'} ${noun}s (${steps.length})</button>
+    ${open ? `
+      <div style="margin-top:14px;">
+        ${steps.length ? blockGrid(listKey, String(id)) : `<div class="empty">No ${noun}s yet.</div>`}
+        <div class="row" style="margin:14px 0 0;">
+          <input type="text" data-stepinput="${ref}" placeholder="Add a ${noun}...">
+          <button type="button" style="flex:0 0 auto;" data-stepadd="${ref}">Add</button>
+        </div>
+      </div>` : ''}
+  `;
+}
+
+function fieldLabel(text, inner) {
+  return `<label style="flex:1 1 150px; font-size:12px; color:var(--text2);">${text}<div style="margin-top:4px;">${inner}</div></label>`;
+}
+
+function assignmentsView() {
+  const ed = editingAssignId ? state.assignments.find(a => a.id === editingAssignId) : null;
+  const sorted = state.assignments.slice().sort((a, b) =>
+    (a.status === 'Submitted') - (b.status === 'Submitted') || byDate('due')(a, b));
+  const submitted = state.assignments.filter(a => a.status === 'Submitted').length;
+  const upcoming = key => state.assignments.filter(a => a[key] && daysUntil(a[key]) >= 0 && (key === 'present' || a.status !== 'Submitted')).sort(byDate(key))[0];
+  const nextDue = upcoming('due'), nextPres = upcoming('present');
+  const stat = (item, key, label) => `<div class="stat"><div class="num">${item ? daysLabel(daysUntil(item[key])) : '&ndash;'}</div><div class="lbl">${label}${item ? ': ' + escapeHtml(item.name) : ''}</div></div>`;
+  return `
+    <h3 style="margin:4px 0 6px;">Assignments</h3>
+    <div class="sub" style="margin-bottom:16px;">Due dates, presentation dates and progress.</div>
+    <div class="stat-row" style="margin-bottom:14px;">
+      <div class="stat"><div class="num">${submitted}/${state.assignments.length}</div><div class="lbl">Submitted</div></div>
+      ${stat(nextDue, 'due', 'Next due')}
+      ${stat(nextPres, 'present', 'Next presentation')}
+    </div>
+
+    <div class="card">
+      <div class="row" style="flex-wrap:wrap;">
+        ${fieldLabel('Assignment', `<input type="text" id="assignName" placeholder="Assignment name" value="${ed ? escapeAttr(ed.name) : ''}">`)}
+      </div>
+      <div class="row" style="flex-wrap:wrap;">
+        ${fieldLabel('Due date', `<input type="date" id="assignDue" value="${ed ? escapeAttr(ed.due) : ''}">`)}
+        ${fieldLabel('Presentation date', `<input type="date" id="assignPresent" value="${ed ? escapeAttr(ed.present) : ''}">`)}
+        ${fieldLabel('Status', `<select id="assignStatus">${Object.keys(ASSIGN_STATUS).map(s => `<option value="${s}" ${ed && ed.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>`)}
+      </div>
+      <div class="row">
+        <textarea id="assignNotes" aria-label="Notes" placeholder="Notes (optional)">${ed ? escapeHtml(ed.notes) : ''}</textarea>
+      </div>
+      <div class="row" style="margin:4px 0 0;">
+        <button type="button" id="saveAssignBtn" style="flex:0 0 auto;">${ed ? 'Update assignment' : 'Add assignment'}</button>
+        ${ed ? '<button type="button" id="cancelAssignBtn" style="flex:0 0 auto;background:transparent;color:var(--text);border-color:var(--border);">Cancel edit</button>' : ''}
+      </div>
+    </div>
+
+    ${sorted.length ? sorted.map(a => {
+      const steps = stepsFor('assignmentTasks', a.id), done = a.status === 'Submitted', p = assignPct(a);
+      return `
+      <div class="card">
+        <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:10px;">
+          <h3>${escapeHtml(a.name)}</h3>
+          <button type="button" class="del" data-assigndel="${a.id}" title="delete">&times;</button>
+        </div>
+        <span class="lit-badge" style="--chipColor:${ASSIGN_STATUS[a.status] || '#6b6b6b'}">${escapeHtml(a.status)}</span>
+        <div class="test-fields" style="margin-top:2px;">
+          ${dateLine('Due', a.due, done)}
+          ${dateLine('Presentation', a.present, false)}
+          ${a.notes ? `<div style="white-space:pre-wrap; overflow-wrap:anywhere;"><b>Notes:</b> ${linkifyText(a.notes)}</div>` : ''}
+        </div>
+        <div class="progress-bar"><div class="progress-fill" style="width:${p}%"></div></div>
+        <div class="meta">${steps.length ? `${steps.filter(x => x.done).length}/${steps.length} steps complete` : 'No steps added yet'} &middot; ${p}%</div>
+        <button type="button" class="note-edit-btn" data-assignedit="${a.id}">Edit</button>
+        ${stepsSection('assignmentTasks', a.id, 'step')}
+      </div>`;
+    }).join('') : '<div class="empty">No assignments yet.</div>'}
+  `;
+}
+
+function examsView() {
+  const ed = editingExamId ? state.exams.find(x => x.id === editingExamId) : null;
+  const past = x => !!x.date && daysUntil(x.date) < 0;
+  const sorted = state.exams.slice().sort((a, b) => past(a) - past(b) || byDate('date')(a, b) || (a.time || '').localeCompare(b.time || ''));
+  const next = sorted.find(x => x.date && !past(x));
+  return `
+    <h3 style="margin:4px 0 6px;">Exams</h3>
+    <div class="sub" style="margin-bottom:16px;">Exam dates, guidelines and revision progress.</div>
+    <div class="stat-row" style="margin-bottom:14px;">
+      <div class="stat"><div class="num">${state.exams.length}</div><div class="lbl">Exams</div></div>
+      <div class="stat"><div class="num">${next ? daysLabel(daysUntil(next.date)) : '&ndash;'}</div><div class="lbl">Next exam${next ? ': ' + escapeHtml(next.name) : ''}</div></div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="flex-wrap:wrap;">
+        ${fieldLabel('Subject', `<input type="text" id="examName" placeholder="Subject name" value="${ed ? escapeAttr(ed.name) : ''}">`)}
+        ${fieldLabel('Venue', `<input type="text" id="examVenue" placeholder="Venue (optional)" value="${ed ? escapeAttr(ed.venue) : ''}">`)}
+      </div>
+      <div class="row" style="flex-wrap:wrap;">
+        ${fieldLabel('Exam date', `<input type="date" id="examDate" value="${ed ? escapeAttr(ed.date) : ''}">`)}
+        ${fieldLabel('Start time', `<input type="time" id="examTime" value="${ed ? escapeAttr(ed.time) : ''}">`)}
+        ${fieldLabel('End time', `<input type="time" id="examEnd" value="${ed ? escapeAttr(ed.end) : ''}">`)}
+      </div>
+      <div class="row">
+        <textarea id="examGuidelines" aria-label="Guidelines" style="min-height:110px;" placeholder="Guidelines (format, number of questions, what's allowed, topics covered...)">${ed ? escapeHtml(ed.guidelines) : ''}</textarea>
+      </div>
+      <div class="row" style="margin:4px 0 0;">
+        <button type="button" id="saveExamBtn" style="flex:0 0 auto;">${ed ? 'Update exam' : 'Add exam'}</button>
+        ${ed ? '<button type="button" id="cancelExamBtn" style="flex:0 0 auto;background:transparent;color:var(--text);border-color:var(--border);">Cancel edit</button>' : ''}
+      </div>
+    </div>
+
+    ${sorted.length ? sorted.map(x => {
+      const topics = stepsFor('examTasks', x.id), p = pct(topics);
+      return `
+      <div class="card">
+        <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:10px;">
+          <h3>${escapeHtml(x.name)}</h3>
+          <button type="button" class="del" data-examdel="${x.id}" title="delete">&times;</button>
+        </div>
+        <div class="test-fields" style="margin-top:2px;">
+          ${dateLine('Exam date', x.date, past(x))}
+          ${x.time ? `<div><b>Time:</b> ${clockTime(x.time)}${x.end ? ' &ndash; ' + clockTime(x.end) : ''}</div>` : ''}
+          ${x.venue ? `<div><b>Venue:</b> ${escapeHtml(x.venue)}</div>` : ''}
+          <div style="white-space:pre-wrap; overflow-wrap:anywhere;"><b>Guidelines:</b> ${x.guidelines ? linkifyText(x.guidelines) : 'Not added yet'}</div>
+        </div>
+        <div class="progress-bar"><div class="progress-fill" style="width:${p}%"></div></div>
+        <div class="meta">${topics.length ? `${topics.filter(t => t.done).length}/${topics.length} topics revised` : 'No topics added yet'} &middot; ${p}%</div>
+        <button type="button" class="note-edit-btn" data-examedit="${x.id}">Edit</button>
+        ${stepsSection('examTasks', x.id, 'topic')}
+      </div>`;
+    }).join('') : '<div class="empty">No exams yet. Add one above.</div>'}
+  `;
+}
+
+function bindAssignExamEvents() {
+  const $ = id => document.getElementById(id);
+  const val = id => $(id).value.trim();
+  const store = (listKey, editId, fields) => {
+    const item = editId ? state[listKey].find(x => x.id === editId) : null;
+    if (item) Object.assign(item, fields);
+    else state[listKey].push(Object.assign({ id: Date.now() }, fields));
+  };
+  const remove = (listKey, taskKey, id) => {
+    const item = state[listKey].find(x => x.id === id);
+    if (!item || !confirm('Delete "' + item.name + '" and its checklist?')) return false;
+    state[listKey] = state[listKey].filter(x => x.id !== id);
+    state[taskKey] = state[taskKey].filter(t => t.cat !== String(id));
+    return true;
+  };
+
+  if ($('saveAssignBtn')) $('saveAssignBtn').onclick = () => {
+    if (!val('assignName')) { $('assignName').focus(); return; }
+    store('assignments', editingAssignId, { name: val('assignName'), due: val('assignDue'), present: val('assignPresent'), status: val('assignStatus'), notes: val('assignNotes') });
+    editingAssignId = null; save(); render();
+  };
+  if ($('cancelAssignBtn')) $('cancelAssignBtn').onclick = () => { editingAssignId = null; render(); };
+  document.querySelectorAll('[data-assignedit]').forEach(b => {
+    b.onclick = () => { editingAssignId = +b.dataset.assignedit; render(); window.scrollTo(0, 0); $('assignDue').focus({ preventScroll: true }); };
+  });
+  document.querySelectorAll('[data-assigndel]').forEach(b => {
+    b.onclick = () => {
+      const id = +b.dataset.assigndel;
+      if (!remove('assignments', 'assignmentTasks', id)) return;
+      if (editingAssignId === id) editingAssignId = null;
+      save(); render();
+    };
+  });
+
+  if ($('saveExamBtn')) $('saveExamBtn').onclick = () => {
+    if (!val('examName')) { $('examName').focus(); return; }
+    store('exams', editingExamId, { name: val('examName'), venue: val('examVenue'), date: val('examDate'), time: val('examTime'), end: val('examEnd'), guidelines: val('examGuidelines') });
+    editingExamId = null; save(); render();
+  };
+  if ($('cancelExamBtn')) $('cancelExamBtn').onclick = () => { editingExamId = null; render(); };
+  document.querySelectorAll('[data-examedit]').forEach(b => {
+    b.onclick = () => { editingExamId = +b.dataset.examedit; render(); window.scrollTo(0, 0); $('examDate').focus({ preventScroll: true }); };
+  });
+  document.querySelectorAll('[data-examdel]').forEach(b => {
+    b.onclick = () => {
+      const id = +b.dataset.examdel;
+      if (!remove('exams', 'examTasks', id)) return;
+      if (editingExamId === id) editingExamId = null;
+      save(); render();
+    };
+  });
+
+  document.querySelectorAll('[data-steptoggle]').forEach(b => {
+    b.onclick = () => { const r = b.dataset.steptoggle; if (!openSteps.delete(r)) openSteps.add(r); render(); };
+  });
+  document.querySelectorAll('[data-stepadd]').forEach(b => {
+    const ref = b.dataset.stepadd, input = document.querySelector(`[data-stepinput="${ref}"]`);
+    b.onclick = () => {
+      const t = input.value.trim();
+      if (!t) return;
+      const [listKey, id] = ref.split(':');
+      state[listKey].push({ t: escapeHtml(t), done: false, cat: id });   // blockGrid prints t as HTML
+      save(); render();
+      document.querySelector(`[data-stepinput="${ref}"]`).focus({ preventScroll: true });
+    };
+    input.onkeydown = e => { if (e.key === 'Enter') b.click(); };
+  });
+}
+
 function escapeHtml(s) {
   return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
@@ -1745,7 +2026,9 @@ function render() {
   const m = document.getElementById('main');
   m.style.setProperty('--tabColor', color);
 
-  if (activeTab === "Overview") m.innerHTML = overviewView();
+  if (activeTab === "Assignments") m.innerHTML = assignmentsView();
+  else if (activeTab === "Exams") m.innerHTML = examsView();
+  else if (activeTab === "Overview") m.innerHTML = overviewView();
   else if (activeTab === "Phase 1") m.innerHTML = phaseView('phase1');
   else if (activeTab === "Phase 2") m.innerHTML = phaseView('phase2');
   else if (activeTab === "Shopping List") m.innerHTML = '<h3 style="margin:4px 0 14px;">Shopping List</h3>' + shoppingListView();
@@ -1762,6 +2045,7 @@ function render() {
 }
 
 function bindEvents() {
+  bindAssignExamEvents();
   let dragSource = null;
   document.querySelectorAll('.block[draggable="true"][data-list]').forEach(blk => {
     blk.ondragstart = (e) => {

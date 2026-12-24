@@ -158,6 +158,36 @@
   }
   textarea { min-height:70px; resize:vertical; }
   :root[data-theme="dark"] label input { color-scheme:dark; }
+
+  /* Assignments and Exams tabs: --tabColor is the subject's colour inside each card */
+  .sc-sum { display:flex; flex-wrap:wrap; gap:10px; margin:8px 0 12px; }
+  .sc-sum > div { flex:1 1 auto; border:3px solid var(--text); border-radius:12px; padding:8px 12px; background:var(--bg2); }
+  .sc-sum .top { font-size:14px; font-weight:600; margin-bottom:6px; }
+  .sc-sum .top b { font-size:19px; font-weight:800; margin-left:6px; }
+  .sc-chips { display:flex; flex-wrap:wrap; gap:6px; }
+  .sc-chip { background:var(--tabColor); color:#fff; font-size:15px; font-weight:700; padding:4px 11px; border-radius:8px; }
+  .sc-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,310px),1fr)); grid-auto-flow:dense; gap:12px; }
+  .sc-card { border:3px solid var(--tabColor); border-radius:12px; overflow:hidden; background:color-mix(in srgb, var(--tabColor) 6%, var(--card)); min-width:0; display:grid; grid-template-rows:auto 1fr; }
+  .sc-card.wide { grid-column:1/-1; }
+  .sc-head { background:var(--tabColor); color:#fff; padding:8px 10px 9px 12px; display:flex; align-items:flex-start; gap:10px; }
+  .sc-head h3 { margin:0; flex:1; font-size:16px; line-height:1.3; }
+  .sc-head button { flex:0 0 auto; padding:3px 10px; font-size:12.5px; background:transparent; color:#fff; border:1.5px solid #fff; }
+  .sc-table { font-size:14px; height:100%; }
+  .sc-table th,.sc-table td { padding:6px 10px; border:0 solid var(--tabColor); border-bottom-width:2px; vertical-align:top; overflow-wrap:anywhere; }
+  .sc-table tr:last-child > * { border-bottom-width:0; }
+  .sc-table th { width:104px; color:var(--text); font-size:13px; font-weight:700; border-right-width:2px; background:color-mix(in srgb, var(--tabColor) 20%, var(--card)); }
+  .sc-table td { font-weight:500; }
+  .sc-table .left { display:block; font-weight:800; }
+  .sc-table .urgent { color:var(--danger); }
+  .sc-table .note-edit-btn { padding:3px 9px; margin-top:4px; color:var(--text); }
+  .sc-table .progress-bar { margin:4px 0; border:1px solid var(--tabColor); }
+  .sc-steps { border-top:2px solid var(--tabColor); padding:10px; }
+  .sc-steps .block-grid { grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr)); gap:7px; }
+  .sc-steps .block { flex-direction:row; align-items:center; min-height:0; padding:7px 10px; border:2px solid var(--tabColor); border-radius:8px; }
+  .sc-steps .block .txt { font-size:13.5px; }
+  .sc-steps .block .check { align-self:center; }
+  .sc-steps .delbtn { display:none; }
+  .sc-form { padding:10px; }
   .row { display:flex; gap:8px; margin-bottom:8px; }
   .row > * { flex:1; }
   button {
@@ -340,7 +370,7 @@ const LIT_CAT_COLORS = {
 };
 let litFilter = 'All';
 
-const ASSIGN_STATUS = { "Not started": "#6b6b6b", "In progress": "#2563eb", "Submitted": "#16a34a" };
+const ASSIGN_STATUS = ["Not started", "In progress", "Submitted"];
 
 // Starting content for the Assignments tab. Only used once, when the saved data has no assignments yet.
 const DEFAULT_ASSIGNMENTS = [
@@ -1517,6 +1547,16 @@ function literatureView() {
 let editingAssignId = null, editingExamId = null;
 const openSteps = new Set();   // which cards have their checklist open, e.g. "assignmentTasks:1"
 
+// One colour per subject, so an assignment and its exam match. First match wins.
+const SUBJECT_COLORS = [
+  [/pct|product creation/i, '#2563eb'],
+  [/thermo/i, '#c2410c'],
+  [/eis|engineer in society|industrial/i, '#15803d'],
+  [/portfolio/i, '#7c3aed'],
+  [/fyp/i, '#be185d'],
+];
+function subjectColor(name) { return (SUBJECT_COLORS.find(([re]) => re.test(name)) || [0, '#475569'])[1]; }
+
 function escapeAttr(s) { return escapeHtml(s).replace(/"/g, '&quot;'); }
 function daysUntil(dateStr) {
   const today = new Date(); today.setHours(0,0,0,0);
@@ -1535,11 +1575,10 @@ function daysLabel(n) {
   if (n < 0) return -n + (n === -1 ? ' day ago' : ' days ago');
   return n + ' days left';
 }
-function dateLine(label, dateStr, finished) {
-  if (!dateStr) return `<div><b>${label}:</b> Not set</div>`;
+function dateCell(dateStr, finished) {
+  if (!dateStr) return 'Not set';
   const n = daysUntil(dateStr);
-  const urgent = !finished && n <= 7;
-  return `<div><b>${label}:</b> ${longDate(dateStr)}${finished ? '' : ` &middot; <span style="${urgent ? 'color:var(--danger);font-weight:700;' : ''}">${daysLabel(n)}</span>`}</div>`;
+  return longDate(dateStr) + (finished ? '' : `<span class="left ${n <= 7 ? 'urgent' : ''}">${daysLabel(n)}</span>`);
 }
 function byDate(key) {   // soonest first, undated at the end
   return (a, b) => (a[key] || '9999').localeCompare(b[key] || '9999');
@@ -1547,204 +1586,135 @@ function byDate(key) {   // soonest first, undated at the end
 function stepsFor(listKey, id) { return state[listKey].filter(x => x.cat === String(id)); }
 function assignPct(a) { return a.status === 'Submitted' ? 100 : pct(stepsFor('assignmentTasks', a.id)); }
 
-function stepsSection(listKey, id, noun) {
+function progressRow(listKey, id, noun, p) {   // left out until there is a checklist to measure
   const steps = stepsFor(listKey, id), ref = listKey + ':' + id, open = openSteps.has(ref);
+  if (!steps.length) return '';
+  return `<tr><th scope="row">Progress</th><td>${steps.filter(x => x.done).length}/${steps.length} ${noun}s &middot; ${p}%
+    <div class="progress-bar"><div class="progress-fill" style="width:${p}%"></div></div>
+    <button type="button" class="note-edit-btn" data-steptoggle="${ref}" aria-expanded="${open}">${open ? 'Hide' : 'Show'} ${noun}s</button></td></tr>`;
+}
+function subjectCard(listKey, item, editAttr, form, rows) {
+  const open = !form && openSteps.has(listKey + ':' + item.id) && stepsFor(listKey, item.id).length;
   return `
-    <button type="button" class="note-edit-btn" data-steptoggle="${ref}" aria-expanded="${open}">${open ? 'Hide' : 'Show'} ${noun}s (${steps.length})</button>
-    ${open ? `
-      <div style="margin-top:14px;">
-        ${steps.length ? blockGrid(listKey, String(id)) : `<div class="empty">No ${noun}s yet.</div>`}
-        <div class="row" style="margin:14px 0 0;">
-          <input type="text" data-stepinput="${ref}" placeholder="Add a ${noun}...">
-          <button type="button" style="flex:0 0 auto;" data-stepadd="${ref}">Add</button>
-        </div>
-      </div>` : ''}
-  `;
+    <div class="sc-card ${open || form ? 'wide' : ''}" style="--tabColor:${subjectColor(item.name)}">
+      <div class="sc-head"><h3>${escapeHtml(item.name)}</h3>${form ? '' : `<button type="button" ${editAttr}="${item.id}">Edit</button>`}</div>
+      ${form ? `<div class="sc-form">${form}</div>` : `<table class="sc-table"><tbody>${rows}</tbody></table>`}
+      ${open ? `<div class="sc-steps">${blockGrid(listKey, String(item.id))}</div>` : ''}
+    </div>`;
+}
+function tableRow(label, html) { return `<tr><th scope="row">${label}</th><td>${html}</td></tr>`; }
+// "Next due" style box: how long is left, then every subject that falls on that day
+function countdownBox(label, items, key) {
+  const next = items.filter(x => x[key] && daysUntil(x[key]) >= 0).sort(byDate(key));
+  const same = next.filter(x => x[key] === next[0][key]);
+  return `<div><div class="top">${label}<b>${next.length ? daysLabel(daysUntil(next[0][key])) : '&ndash;'}</b></div>
+    <div class="sc-chips">${same.map(x => `<span class="sc-chip" style="--tabColor:${subjectColor(x.name)}">${escapeHtml(x.name)}</span>`).join('')}</div></div>`;
+}
+function formButtons(saveId, cancelId) {
+  return `<div class="row" style="margin:0;">
+    <button type="button" id="${saveId}" style="flex:0 0 auto;">Update</button>
+    <button type="button" id="${cancelId}" style="flex:0 0 auto;background:transparent;color:var(--text);border-color:var(--border);">Cancel</button>
+  </div>`;
 }
 
 function fieldLabel(text, inner) {
   return `<label style="flex:1 1 150px; font-size:12px; color:var(--text2);">${text}<div style="margin-top:4px;">${inner}</div></label>`;
 }
 
-function assignmentsView() {
-  const ed = editingAssignId ? state.assignments.find(a => a.id === editingAssignId) : null;
-  const sorted = state.assignments.slice().sort((a, b) =>
-    (a.status === 'Submitted') - (b.status === 'Submitted') || byDate('due')(a, b));
-  const submitted = state.assignments.filter(a => a.status === 'Submitted').length;
-  const upcoming = key => state.assignments.filter(a => a[key] && daysUntil(a[key]) >= 0 && (key === 'present' || a.status !== 'Submitted')).sort(byDate(key))[0];
-  const nextDue = upcoming('due'), nextPres = upcoming('present');
-  const stat = (item, key, label) => `<div class="stat"><div class="num">${item ? daysLabel(daysUntil(item[key])) : '&ndash;'}</div><div class="lbl">${label}${item ? ': ' + escapeHtml(item.name) : ''}</div></div>`;
+function assignmentForm(a) {
   return `
-    <h3 style="margin:4px 0 6px;">Assignments</h3>
-    <div class="sub" style="margin-bottom:16px;">Due dates, presentation dates and progress.</div>
-    <div class="stat-row" style="margin-bottom:14px;">
-      <div class="stat"><div class="num">${submitted}/${state.assignments.length}</div><div class="lbl">Submitted</div></div>
-      ${stat(nextDue, 'due', 'Next due')}
-      ${stat(nextPres, 'present', 'Next presentation')}
+    <div class="row" style="flex-wrap:wrap;">
+      ${fieldLabel('Assignment', `<input type="text" id="assignName" value="${escapeAttr(a.name)}">`)}
+      ${fieldLabel('Due date', `<input type="date" id="assignDue" value="${escapeAttr(a.due)}">`)}
+      ${fieldLabel('Presentation date', `<input type="date" id="assignPresent" value="${escapeAttr(a.present)}">`)}
+      ${fieldLabel('Status', `<select id="assignStatus">${ASSIGN_STATUS.map(s => `<option value="${s}" ${a.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>`)}
     </div>
+    <div class="row"><textarea id="assignNotes" aria-label="Notes" placeholder="Notes (optional)">${escapeHtml(a.notes)}</textarea></div>
+    ${formButtons('saveAssignBtn', 'cancelAssignBtn')}`;
+}
 
-    <div class="card">
-      <div class="row" style="flex-wrap:wrap;">
-        ${fieldLabel('Assignment', `<input type="text" id="assignName" placeholder="Assignment name" value="${ed ? escapeAttr(ed.name) : ''}">`)}
-      </div>
-      <div class="row" style="flex-wrap:wrap;">
-        ${fieldLabel('Due date', `<input type="date" id="assignDue" value="${ed ? escapeAttr(ed.due) : ''}">`)}
-        ${fieldLabel('Presentation date', `<input type="date" id="assignPresent" value="${ed ? escapeAttr(ed.present) : ''}">`)}
-        ${fieldLabel('Status', `<select id="assignStatus">${Object.keys(ASSIGN_STATUS).map(s => `<option value="${s}" ${ed && ed.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>`)}
-      </div>
-      <div class="row">
-        <textarea id="assignNotes" aria-label="Notes" placeholder="Notes (optional)">${ed ? escapeHtml(ed.notes) : ''}</textarea>
-      </div>
-      <div class="row" style="margin:4px 0 0;">
-        <button type="button" id="saveAssignBtn" style="flex:0 0 auto;">${ed ? 'Update assignment' : 'Add assignment'}</button>
-        ${ed ? '<button type="button" id="cancelAssignBtn" style="flex:0 0 auto;background:transparent;color:var(--text);border-color:var(--border);">Cancel edit</button>' : ''}
-      </div>
+function assignmentsView() {
+  const isDone = a => a.status === 'Submitted';
+  const sorted = state.assignments.slice().sort((a, b) => isDone(a) - isDone(b) || byDate('due')(a, b));
+  return `
+    <h3 style="margin:0;">Assignments</h3>
+    <div class="sc-sum">
+      ${countdownBox('Next due', state.assignments.filter(a => !isDone(a)), 'due')}
+      ${countdownBox('Next presentation', state.assignments, 'present')}
+      <div><div class="top">Submitted<b>${state.assignments.filter(isDone).length}/${state.assignments.length}</b></div></div>
     </div>
-
-    ${sorted.length ? sorted.map(a => {
-      const steps = stepsFor('assignmentTasks', a.id), done = a.status === 'Submitted', p = assignPct(a);
-      return `
-      <div class="card">
-        <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:10px;">
-          <h3>${escapeHtml(a.name)}</h3>
-          <button type="button" class="del" data-assigndel="${a.id}" title="delete">&times;</button>
-        </div>
-        <span class="lit-badge" style="--chipColor:${ASSIGN_STATUS[a.status] || '#6b6b6b'}">${escapeHtml(a.status)}</span>
-        <div class="test-fields" style="margin-top:2px;">
-          ${dateLine('Due', a.due, done)}
-          ${dateLine('Presentation', a.present, false)}
-          ${a.notes ? `<div style="white-space:pre-wrap; overflow-wrap:anywhere;"><b>Notes:</b> ${linkifyText(a.notes)}</div>` : ''}
-        </div>
-        <div class="progress-bar"><div class="progress-fill" style="width:${p}%"></div></div>
-        <div class="meta">${steps.length ? `${steps.filter(x => x.done).length}/${steps.length} steps complete` : 'No steps added yet'} &middot; ${p}%</div>
-        <button type="button" class="note-edit-btn" data-assignedit="${a.id}">Edit</button>
-        ${stepsSection('assignmentTasks', a.id, 'step')}
-      </div>`;
-    }).join('') : '<div class="empty">No assignments yet.</div>'}
+    <div class="sc-grid">
+      ${sorted.length ? sorted.map(a => subjectCard('assignmentTasks', a, 'data-assignedit', a.id === editingAssignId ? assignmentForm(a) : '',
+        tableRow('Due', dateCell(a.due, isDone(a)))
+        + tableRow('Presentation', dateCell(a.present, false))
+        + tableRow('Status', escapeHtml(a.status))
+        + progressRow('assignmentTasks', a.id, 'step', assignPct(a))
+        + (a.notes ? tableRow('Notes', linkifyText(a.notes)) : ''))).join('') : '<div class="empty">No assignments yet.</div>'}
+    </div>
   `;
 }
 
+function examForm(x) {
+  return `
+    <div class="row" style="flex-wrap:wrap;">
+      ${fieldLabel('Subject', `<input type="text" id="examName" value="${escapeAttr(x.name)}">`)}
+      ${fieldLabel('Venue', `<input type="text" id="examVenue" value="${escapeAttr(x.venue)}">`)}
+      ${fieldLabel('Exam date', `<input type="date" id="examDate" value="${escapeAttr(x.date)}">`)}
+      ${fieldLabel('Start time', `<input type="time" id="examTime" value="${escapeAttr(x.time)}">`)}
+      ${fieldLabel('End time', `<input type="time" id="examEnd" value="${escapeAttr(x.end)}">`)}
+    </div>
+    <div class="row"><textarea id="examGuidelines" aria-label="Guidelines" style="min-height:110px;" placeholder="Guidelines">${escapeHtml(x.guidelines)}</textarea></div>
+    ${formButtons('saveExamBtn', 'cancelExamBtn')}`;
+}
+
 function examsView() {
-  const ed = editingExamId ? state.exams.find(x => x.id === editingExamId) : null;
   const past = x => !!x.date && daysUntil(x.date) < 0;
   const sorted = state.exams.slice().sort((a, b) => past(a) - past(b) || byDate('date')(a, b) || (a.time || '').localeCompare(b.time || ''));
-  const next = sorted.find(x => x.date && !past(x));
   return `
-    <h3 style="margin:4px 0 6px;">Exams</h3>
-    <div class="sub" style="margin-bottom:16px;">Exam dates, guidelines and revision progress.</div>
-    <div class="stat-row" style="margin-bottom:14px;">
-      <div class="stat"><div class="num">${state.exams.length}</div><div class="lbl">Exams</div></div>
-      <div class="stat"><div class="num">${next ? daysLabel(daysUntil(next.date)) : '&ndash;'}</div><div class="lbl">Next exam${next ? ': ' + escapeHtml(next.name) : ''}</div></div>
+    <h3 style="margin:0;">Exams</h3>
+    <div class="sc-sum">
+      ${countdownBox('Next exam', state.exams, 'date')}
+      <div><div class="top">Exams left<b>${state.exams.filter(x => !past(x)).length}/${state.exams.length}</b></div></div>
     </div>
-
-    <div class="card">
-      <div class="row" style="flex-wrap:wrap;">
-        ${fieldLabel('Subject', `<input type="text" id="examName" placeholder="Subject name" value="${ed ? escapeAttr(ed.name) : ''}">`)}
-        ${fieldLabel('Venue', `<input type="text" id="examVenue" placeholder="Venue (optional)" value="${ed ? escapeAttr(ed.venue) : ''}">`)}
-      </div>
-      <div class="row" style="flex-wrap:wrap;">
-        ${fieldLabel('Exam date', `<input type="date" id="examDate" value="${ed ? escapeAttr(ed.date) : ''}">`)}
-        ${fieldLabel('Start time', `<input type="time" id="examTime" value="${ed ? escapeAttr(ed.time) : ''}">`)}
-        ${fieldLabel('End time', `<input type="time" id="examEnd" value="${ed ? escapeAttr(ed.end) : ''}">`)}
-      </div>
-      <div class="row">
-        <textarea id="examGuidelines" aria-label="Guidelines" style="min-height:110px;" placeholder="Guidelines (format, number of questions, what's allowed, topics covered...)">${ed ? escapeHtml(ed.guidelines) : ''}</textarea>
-      </div>
-      <div class="row" style="margin:4px 0 0;">
-        <button type="button" id="saveExamBtn" style="flex:0 0 auto;">${ed ? 'Update exam' : 'Add exam'}</button>
-        ${ed ? '<button type="button" id="cancelExamBtn" style="flex:0 0 auto;background:transparent;color:var(--text);border-color:var(--border);">Cancel edit</button>' : ''}
-      </div>
+    <div class="sc-grid">
+      ${sorted.length ? sorted.map(x => subjectCard('examTasks', x, 'data-examedit', x.id === editingExamId ? examForm(x) : '',
+        tableRow('Exam date', dateCell(x.date, past(x)))
+        + tableRow('Time', x.time ? clockTime(x.time) + (x.end ? ' &ndash; ' + clockTime(x.end) : '') : 'Not set')
+        + tableRow('Venue', escapeHtml(x.venue) || 'Not set')
+        + progressRow('examTasks', x.id, 'topic', pct(stepsFor('examTasks', x.id)))
+        + tableRow('Guidelines', x.guidelines ? `<div style="white-space:pre-wrap;">${linkifyText(x.guidelines)}</div>` : 'Not added yet'))).join('') : '<div class="empty">No exams yet.</div>'}
     </div>
-
-    ${sorted.length ? sorted.map(x => {
-      const topics = stepsFor('examTasks', x.id), p = pct(topics);
-      return `
-      <div class="card">
-        <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:10px;">
-          <h3>${escapeHtml(x.name)}</h3>
-          <button type="button" class="del" data-examdel="${x.id}" title="delete">&times;</button>
-        </div>
-        <div class="test-fields" style="margin-top:2px;">
-          ${dateLine('Exam date', x.date, past(x))}
-          ${x.time ? `<div><b>Time:</b> ${clockTime(x.time)}${x.end ? ' &ndash; ' + clockTime(x.end) : ''}</div>` : ''}
-          ${x.venue ? `<div><b>Venue:</b> ${escapeHtml(x.venue)}</div>` : ''}
-          <div style="white-space:pre-wrap; overflow-wrap:anywhere;"><b>Guidelines:</b> ${x.guidelines ? linkifyText(x.guidelines) : 'Not added yet'}</div>
-        </div>
-        <div class="progress-bar"><div class="progress-fill" style="width:${p}%"></div></div>
-        <div class="meta">${topics.length ? `${topics.filter(t => t.done).length}/${topics.length} topics revised` : 'No topics added yet'} &middot; ${p}%</div>
-        <button type="button" class="note-edit-btn" data-examedit="${x.id}">Edit</button>
-        ${stepsSection('examTasks', x.id, 'topic')}
-      </div>`;
-    }).join('') : '<div class="empty">No exams yet. Add one above.</div>'}
   `;
 }
 
 function bindAssignExamEvents() {
   const $ = id => document.getElementById(id);
   const val = id => $(id).value.trim();
-  const store = (listKey, editId, fields) => {
-    const item = editId ? state[listKey].find(x => x.id === editId) : null;
-    if (item) Object.assign(item, fields);
-    else state[listKey].push(Object.assign({ id: Date.now() }, fields));
-  };
-  const remove = (listKey, taskKey, id) => {
+  const update = (listKey, id, fields) => {
     const item = state[listKey].find(x => x.id === id);
-    if (!item || !confirm('Delete "' + item.name + '" and its checklist?')) return false;
-    state[listKey] = state[listKey].filter(x => x.id !== id);
-    state[taskKey] = state[taskKey].filter(t => t.cat !== String(id));
-    return true;
+    if (item) Object.assign(item, fields);
+    save();
   };
-
   if ($('saveAssignBtn')) $('saveAssignBtn').onclick = () => {
     if (!val('assignName')) { $('assignName').focus(); return; }
-    store('assignments', editingAssignId, { name: val('assignName'), due: val('assignDue'), present: val('assignPresent'), status: val('assignStatus'), notes: val('assignNotes') });
-    editingAssignId = null; save(); render();
+    update('assignments', editingAssignId, { name: val('assignName'), due: val('assignDue'), present: val('assignPresent'), status: val('assignStatus'), notes: val('assignNotes') });
+    editingAssignId = null; render();
   };
   if ($('cancelAssignBtn')) $('cancelAssignBtn').onclick = () => { editingAssignId = null; render(); };
   document.querySelectorAll('[data-assignedit]').forEach(b => {
-    b.onclick = () => { editingAssignId = +b.dataset.assignedit; render(); window.scrollTo(0, 0); $('assignDue').focus({ preventScroll: true }); };
+    b.onclick = () => { editingAssignId = +b.dataset.assignedit; render(); $('assignDue').focus(); };
   });
-  document.querySelectorAll('[data-assigndel]').forEach(b => {
-    b.onclick = () => {
-      const id = +b.dataset.assigndel;
-      if (!remove('assignments', 'assignmentTasks', id)) return;
-      if (editingAssignId === id) editingAssignId = null;
-      save(); render();
-    };
-  });
-
   if ($('saveExamBtn')) $('saveExamBtn').onclick = () => {
     if (!val('examName')) { $('examName').focus(); return; }
-    store('exams', editingExamId, { name: val('examName'), venue: val('examVenue'), date: val('examDate'), time: val('examTime'), end: val('examEnd'), guidelines: val('examGuidelines') });
-    editingExamId = null; save(); render();
+    update('exams', editingExamId, { name: val('examName'), venue: val('examVenue'), date: val('examDate'), time: val('examTime'), end: val('examEnd'), guidelines: val('examGuidelines') });
+    editingExamId = null; render();
   };
   if ($('cancelExamBtn')) $('cancelExamBtn').onclick = () => { editingExamId = null; render(); };
   document.querySelectorAll('[data-examedit]').forEach(b => {
-    b.onclick = () => { editingExamId = +b.dataset.examedit; render(); window.scrollTo(0, 0); $('examDate').focus({ preventScroll: true }); };
+    b.onclick = () => { editingExamId = +b.dataset.examedit; render(); $('examDate').focus(); };
   });
-  document.querySelectorAll('[data-examdel]').forEach(b => {
-    b.onclick = () => {
-      const id = +b.dataset.examdel;
-      if (!remove('exams', 'examTasks', id)) return;
-      if (editingExamId === id) editingExamId = null;
-      save(); render();
-    };
-  });
-
   document.querySelectorAll('[data-steptoggle]').forEach(b => {
     b.onclick = () => { const r = b.dataset.steptoggle; if (!openSteps.delete(r)) openSteps.add(r); render(); };
-  });
-  document.querySelectorAll('[data-stepadd]').forEach(b => {
-    const ref = b.dataset.stepadd, input = document.querySelector(`[data-stepinput="${ref}"]`);
-    b.onclick = () => {
-      const t = input.value.trim();
-      if (!t) return;
-      const [listKey, id] = ref.split(':');
-      state[listKey].push({ t: escapeHtml(t), done: false, cat: id });   // blockGrid prints t as HTML
-      save(); render();
-      document.querySelector(`[data-stepinput="${ref}"]`).focus({ preventScroll: true });
-    };
-    input.onkeydown = e => { if (e.key === 'Enter') b.click(); };
   });
 }
 

@@ -1091,6 +1091,17 @@ function migrateState() {
   if (!Array.isArray(state.examTasks)) { state.examTasks = []; }
   if (!Array.isArray(state.presentations)) { seedPresentations(state); }
   if (!Array.isArray(state.presentationTasks)) { state.presentationTasks = []; }
+  if (!state.closingDatesAdded) {
+    // 4 Jan turned out to be the day submission opens. Dates changed by hand are kept.
+    const close = (item, key, date) => {
+      if (!item || (item[key] && item[key] !== "2027-01-04")) return;
+      item[key] = date;
+      if (!item.notes) item.notes = "Submission opens Mon 4 Jan and closes at 11:55 PM on the due date.";
+    };
+    [2, 3, 6].forEach(id => close(state.assignments.find(a => a.id === id), "due", "2027-01-14"));
+    close(state.presentations.find(p => p.id === 5), "date", "2027-01-25");
+    state.closingDatesAdded = true;
+  }
   delete state._rev;
 }
 
